@@ -3,16 +3,41 @@ name: ASF — Monitor de Respostas de Parceria
 on:
   schedule:
     - cron: '0 */6 * * *'   # a cada 6h
-  workflow_dispatch:        # execução manual
+  workflow_dispatch:
 
 permissions:
-  contents: write   # necessário para persistir data/state.json
+  contents: read
 
 jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    outputs:
+      configured: ${{ steps.check.outputs.configured }}
+    steps:
+      - name: Verificar se a integração Composio está configurada
+        id: check
+        shell: bash
+        env:
+          COMPOSIO_API_KEY: ${{ secrets.COMPOSIO_API_KEY }}
+        run: |
+          if [[ -n "$COMPOSIO_API_KEY" ]]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+            echo "Integração Composio configurada."
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "Integração Composio ainda não configurada; o monitor será ignorado com segurança."
+          fi
+
   monitor:
-    runs-on: ubuntu-latest
+    needs: preflight
+    if: needs.preflight.outputs.configured == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: true
 
       - uses: actions/setup-python@v5
         with:
@@ -24,8 +49,8 @@ jobs:
       - name: Verificar respostas e gerar follow-ups (via Composio)
         env:
           COMPOSIO_API_KEY: ${{ secrets.COMPOSIO_API_KEY }}
-          COMPOSIO_USER_ID: ${{ vars.COMPOSIO_USER_ID }}
-          AUTO_SEND: ${{ vars.AUTO_SEND }}
+          COMPOSIO_USER_ID: ${{ vars.COMPOSIO_USER_ID || 'default' }}
+          AUTO_SEND: ${{ vars.AUTO_SEND || 'false' }}
         run: python scripts/monitor_respostas.py
 
       - name: Persistir estado (dedup) e relatório
@@ -35,3 +60,24 @@ jobs:
           git add data/state.json data/relatorio.json
           git diff --cached --quiet || git commit -m 'chore: estado do monitor de parcerias [skip ci]'
           git push
+
+  configuration-required:
+    needs: preflight
+    if: needs.preflight.outputs.configured != 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Registrar configuração pendente
+        shell: bash
+        run: |
+          {
+            echo "## Monitor de respostas de parceria — configuração pendente"
+            echo ""
+            echo "O monitor não foi executado porque o secret COMPOSIO_API_KEY não está configurado no repositório."
+            echo ""
+            echo "Ação necessária: em Settings → Secrets and variables → Actions, cadastrar COMPOSIO_API_KEY como Secret."
+            echo "COMPOSIO_USER_ID é opcional e usa 'default' quando não informado."
+            echo "AUTO_SEND permanece false por padrão; mantenha assim para gerar rascunhos sem envio automático."
+            echo ""
+            echo "Nenhum e-mail foi enviado por esta execução."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "Monitor ignorado com segurança: falta configurar COMPOSIO_API_KEY."
